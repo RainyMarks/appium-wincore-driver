@@ -1,0 +1,85 @@
+# Reproduction for appium/appium-wincore-driver#179: does a WebView2 app get the
+# DevTools port from WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS on an elevated
+# GitHub-hosted Windows runner?
+name: repro-179
+
+on:
+  push:
+    branches: [repro/179-webview2]
+  workflow_dispatch:
+
+jobs:
+  repro:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Runner integrity level
+        run: |
+          whoami
+          whoami /groups | Select-String 'Mandatory Label'
+          $wv2 = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
+          "WebView2 Runtime: $($wv2.pv)"
+
+      - name: Build minimal WebView2 host
+        run: dotnet publish Wv2Host/Wv2Host.csproj -c Release -o out
+
+      - name: "A: elevated shell, env var + Start-Process (ShellExecute, like WincoreServer)"
+        run: |
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+          $env:WEBVIEW2_USER_DATA_FOLDER = "$env:RUNNER_TEMP\wv2-elevated"
+          Start-Process -FilePath "$PWD\out\Wv2Host.exe"
+          Start-Sleep -Seconds 15
+          ./scripts/diag.ps1 -Port 9222 -Label 'A: elevated, Start-Process'
+          Stop-Process -Name Wv2Host, msedgewebview2 -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+      - name: "A2: same launch without admin rights (runas /trustlevel:0x20000)"
+        continue-on-error: true
+        run: |
+          runas /trustlevel:0x20000 "cmd.exe /c `"$PWD\scripts\launch-basic.cmd`""
+          Start-Sleep -Seconds 15
+          ./scripts/diag.ps1 -Port 9224 -Label 'A2: basic user (de-elevated), cmd start'
+          Stop-Process -Name Wv2Host, msedgewebview2 -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+      - name: "B: Appium 4.1.0 + appium-wincore-driver 6.2.0, caps from #179"
+        run: |
+          npm install -g appium@4.1.0
+          appium driver install --source=npm appium-wincore-driver@6.2.0
+          npm install --no-save --no-package-lock webdriverio@9
+          $appium = (Get-Command appium.cmd).Source
+          Start-Process -FilePath $appium -ArgumentList '--log-level', 'debug', '--log', "$PWD\appium.log" -WindowStyle Hidden
+          for ($i = 0; $i -lt 60; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:4723/status | Out-Null; break } catch { Start-Sleep -Seconds 1 }
+          }
+          $env:APP = "$PWD\out\Wv2Host.exe"
+          $env:DEVTOOLS_PORT = '9223'
+          node scripts/session.mjs
+
+      - name: Relevant Appium log lines
+        if: always()
+        run: |
+          if (Test-Path appium.log) {
+            Select-String -Path appium.log -Pattern 'WebView2|webview|CDP|json/version|json/list|getContexts|startProcess' |
+              Select-Object -First 80 | ForEach-Object { $_.Line }
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: appium-log
+          path: appium.log
+          if-no-files-found: ignore
