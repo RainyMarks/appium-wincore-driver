@@ -91,6 +91,19 @@ jobs:
           Remove-Item -Recurse -Force 'HKCU:\Software\Policies\Microsoft\Edge\WebView2'
           Start-Sleep -Seconds 3
 
+      - name: "F: elevated, port passed by the HKLM policy"
+        run: |
+          $key = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Force $key | Out-Null
+          New-ItemProperty -Force -Path $key -Name 'Wv2Host.exe' -Value '--remote-debugging-port=9228' | Out-Null
+          $env:WV2_REPORT_DIR = (New-Item -ItemType Directory -Force C:\wv2reports\f).FullName
+          Start-Process -FilePath "$PWD\out\Wv2Host.exe"
+          Start-Sleep -Seconds 15
+          ./scripts/diag.ps1 -Port 9228 -Label 'F: elevated, HKLM policy' -ReportDir $env:WV2_REPORT_DIR
+          Stop-Process -Name Wv2Host, msedgewebview2 -Force -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force 'HKLM:\Software\Policies\Microsoft\Edge\WebView2'
+          Start-Sleep -Seconds 3
+
       - name: "E: elevated, env var, older WebView2 SDK"
         run: |
           $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9227'
@@ -125,11 +138,19 @@ jobs:
               Select-Object -First 80 | ForEach-Object { $_.Line }
           }
 
+      - name: Collect reports into the workspace
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force reports | Out-Null
+          Get-ChildItem C:\wv2reports -Recurse -Filter 'report-*.txt' -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName "reports\$($_.Directory.Name)-$($_.Name)" }
+          Get-ChildItem out -Filter 'report-*.txt' -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName "reports\b-$($_.Name)" }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: logs
           path: |
             appium.log
-            C:\wv2reports\*\report-*.txt
+            reports/
           if-no-files-found: ignore

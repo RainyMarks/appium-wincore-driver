@@ -47,6 +47,7 @@ internal static class Program
         {
             $"pid: {Environment.ProcessId}",
             $"elevated: {principal.IsInRole(WindowsBuiltInRole.Administrator)}",
+            $"integrity level: {IntegrityLevel()}",
             $"explicit port option: {explicitPort ?? "(none)"}",
             $"SDK assembly: {typeof(CoreWebView2Environment).Assembly.GetName().Version}",
             $"runtime: {env.BrowserVersionString}",
@@ -58,5 +59,28 @@ internal static class Program
         }
         var dir = Environment.GetEnvironmentVariable("WV2_REPORT_DIR") ?? AppContext.BaseDirectory;
         File.WriteAllLines(Path.Combine(dir, $"report-{Environment.ProcessId}.txt"), lines);
+    }
+
+    // `whoami /groups` runs with this process's token, so its Mandatory Label is ours.
+    private static string IntegrityLevel()
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("whoami", "/groups")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            var line = output.Split('\n').FirstOrDefault(l => l.StartsWith("Mandatory Label\\"));
+            return line?.Split("  ", StringSplitOptions.RemoveEmptyEntries)[0].Trim() ?? "(unknown)";
+        }
+        catch (Exception ex)
+        {
+            return $"(error: {ex.Message})";
+        }
     }
 }
