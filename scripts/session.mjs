@@ -26,7 +26,18 @@ try {
   console.log('mobile: getContexts ->', JSON.stringify(contexts));
   execFileSync(
     'pwsh',
-    ['-NoProfile', '-File', 'scripts/diag.ps1', '-Port', String(port), '-Label', 'B: launched by the Wincore driver'],
+    [
+      '-NoProfile',
+      '-File',
+      'scripts/diag.ps1',
+      '-Port',
+      String(port),
+      '-Label',
+      'B: launched by the Wincore driver',
+      // Appium started before WV2_REPORT_DIR was set, so Wv2Host writes next to its exe.
+      '-ReportDir',
+      'out',
+    ],
     {stdio: 'inherit'},
   );
 } finally {

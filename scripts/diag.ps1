@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory)][int]$Port,
-  [Parameter(Mandatory)][string]$Label
+  [Parameter(Mandatory)][string]$Label,
+  [string]$ReportDir
 )
 
 Write-Host "==================== $Label (port $Port) ===================="
@@ -32,4 +33,9 @@ foreach ($h in '127.0.0.1', 'localhost', '[::1]') {
   } catch {
     Write-Host "  $h -> FAILED: $($_.Exception.Message)"
   }
+}
+
+if ($ReportDir -and (Test-Path $ReportDir)) {
+  Write-Host "--- Reports written by Wv2Host ($ReportDir)"
+  Get-ChildItem $ReportDir -Filter 'report-*.txt' | ForEach-Object { Get-Content $_.FullName | ForEach-Object { Write-Host "  $_" } }
 }

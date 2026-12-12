@@ -1,12 +1,15 @@
 # Reproduction for appium/appium-wincore-driver#179: does a WebView2 app get the
-# DevTools port from WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS on an elevated
-# GitHub-hosted Windows runner?
+# DevTools port from WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS on a GitHub-hosted
+# Windows runner, and if not, where does it get lost?
 name: repro-179
 
 on:
   push:
     branches: [repro/179-webview2]
   workflow_dispatch:
+
+env:
+  OLD_WEBVIEW2_SDK: 1.0.2903.40
 
 jobs:
   repro:
@@ -26,32 +29,76 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Runner integrity level
+      - name: Runner integrity level and WebView2 policies
         run: |
           whoami
-          whoami /groups | Select-String 'Mandatory Label'
+          (whoami /groups | Out-String) -match 'High Mandatory Level'
           $wv2 = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
           "WebView2 Runtime: $($wv2.pv)"
+          foreach ($root in 'HKLM', 'HKCU') {
+            $key = "${root}:\Software\Policies\Microsoft\Edge\WebView2"
+            if (Test-Path $key) { "Policies under $key"; Get-ChildItem $key -Recurse | Out-String | Write-Host } else { "No $key" }
+          }
+          New-Item -ItemType Directory -Force C:\wv2reports | Out-Null
+          icacls C:\wv2reports /grant 'Users:(OI)(CI)M' | Out-Null
 
-      - name: Build minimal WebView2 host
-        run: dotnet publish Wv2Host/Wv2Host.csproj -c Release -o out
+      - name: Build minimal WebView2 host (current SDK and an older one)
+        run: |
+          Copy-Item Wv2Host Wv2HostOld -Recurse
+          dotnet publish Wv2Host/Wv2Host.csproj -c Release -o out
+          dotnet publish Wv2HostOld/Wv2Host.csproj -c Release -o out-old "-p:WebView2Version=$env:OLD_WEBVIEW2_SDK"
 
-      - name: "A: elevated shell, env var + Start-Process (ShellExecute, like WincoreServer)"
+      - name: "A: elevated, env var, Start-Process (ShellExecute, like WincoreServer)"
         run: |
           $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
-          $env:WEBVIEW2_USER_DATA_FOLDER = "$env:RUNNER_TEMP\wv2-elevated"
+          $env:WEBVIEW2_USER_DATA_FOLDER = 'C:\wv2reports\udf-a'
+          $env:WV2_REPORT_DIR = (New-Item -ItemType Directory -Force C:\wv2reports\a).FullName
           Start-Process -FilePath "$PWD\out\Wv2Host.exe"
           Start-Sleep -Seconds 15
-          ./scripts/diag.ps1 -Port 9222 -Label 'A: elevated, Start-Process'
+          ./scripts/diag.ps1 -Port 9222 -Label 'A: elevated, env var' -ReportDir $env:WV2_REPORT_DIR
           Stop-Process -Name Wv2Host, msedgewebview2 -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 3
 
-      - name: "A2: same launch without admin rights (runas /trustlevel:0x20000)"
+      - name: "A2: same without admin rights (runas /trustlevel:0x20000)"
         continue-on-error: true
         run: |
+          New-Item -ItemType Directory -Force C:\wv2reports\a2 | Out-Null
           runas /trustlevel:0x20000 "cmd.exe /c `"$PWD\scripts\launch-basic.cmd`""
           Start-Sleep -Seconds 15
-          ./scripts/diag.ps1 -Port 9224 -Label 'A2: basic user (de-elevated), cmd start'
+          ./scripts/diag.ps1 -Port 9224 -Label 'A2: basic user, env var' -ReportDir C:\wv2reports\a2
+          Stop-Process -Name Wv2Host, msedgewebview2 -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+      - name: "C: elevated, port passed by the app (CoreWebView2EnvironmentOptions)"
+        run: |
+          $env:WV2_REPORT_DIR = (New-Item -ItemType Directory -Force C:\wv2reports\c).FullName
+          Start-Process -FilePath "$PWD\out\Wv2Host.exe" -ArgumentList '--explicit=9225'
+          Start-Sleep -Seconds 15
+          ./scripts/diag.ps1 -Port 9225 -Label 'C: elevated, explicit option' -ReportDir $env:WV2_REPORT_DIR
+          Stop-Process -Name Wv2Host, msedgewebview2 -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+      - name: "D: elevated, port passed by the documented registry override"
+        run: |
+          $key = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Force $key | Out-Null
+          New-ItemProperty -Force -Path $key -Name 'Wv2Host.exe' -Value '--remote-debugging-port=9226' | Out-Null
+          $env:WV2_REPORT_DIR = (New-Item -ItemType Directory -Force C:\wv2reports\d).FullName
+          Start-Process -FilePath "$PWD\out\Wv2Host.exe"
+          Start-Sleep -Seconds 15
+          ./scripts/diag.ps1 -Port 9226 -Label 'D: elevated, registry override' -ReportDir $env:WV2_REPORT_DIR
+          Stop-Process -Name Wv2Host, msedgewebview2 -Force -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force 'HKCU:\Software\Policies\Microsoft\Edge\WebView2'
+          Start-Sleep -Seconds 3
+
+      - name: "E: elevated, env var, older WebView2 SDK"
+        run: |
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9227'
+          $env:WEBVIEW2_USER_DATA_FOLDER = 'C:\wv2reports\udf-e'
+          $env:WV2_REPORT_DIR = (New-Item -ItemType Directory -Force C:\wv2reports\e).FullName
+          Start-Process -FilePath "$PWD\out-old\Wv2Host.exe"
+          Start-Sleep -Seconds 15
+          ./scripts/diag.ps1 -Port 9227 -Label "E: elevated, env var, SDK $env:OLD_WEBVIEW2_SDK" -ReportDir $env:WV2_REPORT_DIR
           Stop-Process -Name Wv2Host, msedgewebview2 -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 3
 
@@ -67,6 +114,7 @@ jobs:
           }
           $env:APP = "$PWD\out\Wv2Host.exe"
           $env:DEVTOOLS_PORT = '9223'
+          $env:WV2_REPORT_DIR = (New-Item -ItemType Directory -Force C:\wv2reports\b).FullName
           node scripts/session.mjs
 
       - name: Relevant Appium log lines
@@ -80,6 +128,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: appium-log
-          path: appium.log
+          name: logs
+          path: |
+            appium.log
+            C:\wv2reports\*\report-*.txt
           if-no-files-found: ignore
